@@ -2112,6 +2112,14 @@ fire_and_forget UniversalBlePlugin::ConnectAsync(uint64_t bluetooth_address,
             gatt_communication_status_to_error(characteristics_result.Status());
 
         if (characteristics_result_error.has_value()) {
+          if (ServiceDiscoveryActionFor(to_gatt_discovery_status(
+                  characteristics_result.Status())) ==
+              ServiceDiscoveryAction::kSkip) {
+            UniversalBleLogger::LogWarning(
+                "ConnectionLog: skipping service " + service_uuid + ": " +
+                characteristics_result_error.value());
+            continue;
+          }
           gatt_discovery_error = "Failed to get characteristics for service " +
                                  service_uuid + ": " +
                                  characteristics_result_error.value();

@@ -45,6 +45,7 @@ list(APPEND PLUGIN_SOURCES
   "src/generated/universal_ble.g.h"
   "src/pin_entry.h"
   "src/scan_result_merge.h"
+  "src/gatt_discovery_policy.h"
   "src/scan_filter_matcher.cpp"
   "src/scan_filter_matcher.h"
   "src/universal_ble_filter_util.cpp"

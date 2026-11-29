@@ -3,6 +3,7 @@
 #include <string>
 #include <optional>
 #include "helper/universal_ble_base.h"
+#include "gatt_discovery_policy.h"
 #include "generated/universal_ble.g.h"
 
 namespace universal_ble {
@@ -38,6 +39,21 @@ inline std::optional<std::string> gatt_communication_status_to_error(
       return "AccessDenied";
   }
   return std::nullopt;
+}
+
+inline universal_ble::GattDiscoveryStatus to_gatt_discovery_status(
+    const GattCommunicationStatus result) {
+  switch (result) {
+    case GattCommunicationStatus::Success:
+      return universal_ble::GattDiscoveryStatus::kSuccess;
+    case GattCommunicationStatus::Unreachable:
+      return universal_ble::GattDiscoveryStatus::kUnreachable;
+    case GattCommunicationStatus::ProtocolError:
+      return universal_ble::GattDiscoveryStatus::kProtocolError;
+    case GattCommunicationStatus::AccessDenied:
+      return universal_ble::GattDiscoveryStatus::kAccessDenied;
+  }
+  return universal_ble::GattDiscoveryStatus::kProtocolError;
 }
 
 inline std::optional<std::string> device_unpairing_result_to_string(

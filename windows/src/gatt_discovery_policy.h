@@ -19,10 +19,21 @@ enum class ServiceDiscoveryAction {
 };
 
 // What ConnectAsync does with one service after querying its characteristics.
+// Windows answers AccessDenied for services it reserves for its own drivers,
+// e.g. HID 0x1812 of a device paired as a keyboard or remote. That says
+// nothing about the link or the device's other services, so skip just that
+// service. Unreachable and ProtocolError mean the link itself failed.
 inline ServiceDiscoveryAction ServiceDiscoveryActionFor(
     GattDiscoveryStatus status) {
-  if (status == GattDiscoveryStatus::kSuccess)
-    return ServiceDiscoveryAction::kKeep;
+  switch (status) {
+    case GattDiscoveryStatus::kSuccess:
+      return ServiceDiscoveryAction::kKeep;
+    case GattDiscoveryStatus::kAccessDenied:
+      return ServiceDiscoveryAction::kSkip;
+    case GattDiscoveryStatus::kUnreachable:
+    case GattDiscoveryStatus::kProtocolError:
+      return ServiceDiscoveryAction::kFailConnect;
+  }
   return ServiceDiscoveryAction::kFailConnect;
 }
 
