@@ -72,6 +72,9 @@ class UniversalBlePeripheralPlugin(
     private var advertisingState: PeripheralAdvertisingState = PeripheralAdvertisingState.IDLE
     private var originalAdapterName: String? = null
     private var adapterNameOverridden = false
+
+    /** Keeps [originalAdapterName] across process deaths; see [AdapterNameStore]. */
+    private var adapterNameStore: AdapterNameStore? = SharedPreferencesAdapterNameStore(applicationContext)
     private var isEnableBluetoothPromptPending = false
     private var disposed = false
 
@@ -300,6 +303,7 @@ class UniversalBlePeripheralPlugin(
             IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
             exported = true,
         )
+        restoreAdapterNameLeftByAPreviousRun()
     }
 
     fun attachActivity(activity: Activity?) {
@@ -624,14 +628,7 @@ class UniversalBlePeripheralPlugin(
         callback.onAdvertisingStateChange(PeripheralAdvertisingState.STARTING, null) {}
 
         handler.post {
-            val adapter = bluetoothManager.adapter
-            if (localName != null && adapter != null && adapter.name != localName) {
-                if (!adapterNameOverridden) {
-                    originalAdapterName = adapter.name
-                }
-                adapter.name = localName
-                adapterNameOverridden = true
-            }
+            if (localName != null) overrideAdapterName(localName)
             val advertiseSettings = AdvertiseSettings.Builder()
                 .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
                 .setConnectable(true)
@@ -1210,6 +1207,37 @@ class UniversalBlePeripheralPlugin(
      * [BluetoothAdapter.STATE_ON] retries it. Leaving the flags set would make
      * the next local name look like it was already saved.
      */
+    /**
+     * Renames the adapter to [localName], the only way Android advertises a local
+     * name. The phone's own name is saved first — in [adapterNameStore] too, so a
+     * run killed before [restoreAdapterNameIfNeeded] still gets it back. A name a
+     * previous run saved wins over the adapter's current one, which is then that
+     * run's advertised name.
+     */
+    internal fun overrideAdapterName(localName: String) {
+        val adapter = bluetoothManager.adapter ?: return
+        if (!adapterNameOverridden) {
+            val saved = adapterNameStore?.load()
+            originalAdapterName = saved ?: adapter.name
+            if (saved == null) originalAdapterName?.let { adapterNameStore?.save(it) }
+            adapterNameOverridden = true
+        }
+        if (adapter.name != localName) adapter.setName(localName)
+    }
+
+    /**
+     * Writes back the phone's name a previous run renamed and could not restore
+     * (it was killed while advertising). While Bluetooth is off the write fails
+     * and the next [BluetoothAdapter.STATE_ON] retries it.
+     */
+    internal fun restoreAdapterNameLeftByAPreviousRun() {
+        if (adapterNameOverridden) return
+        val saved = adapterNameStore?.load() ?: return
+        originalAdapterName = saved
+        adapterNameOverridden = true
+        restoreAdapterNameIfNeeded()
+    }
+
     private fun restoreAdapterNameIfNeeded() {
         if (!adapterNameOverridden) return
         val adapter = bluetoothManager.adapter ?: return
@@ -1217,6 +1245,7 @@ class UniversalBlePeripheralPlugin(
         if (name == null) {
             // There was no original name to write back.
             adapterNameOverridden = false
+            adapterNameStore?.clear()
             return
         }
         val restored = kotlin.runCatching { adapter.setName(name) }.getOrDefault(false)
@@ -1228,5 +1257,6 @@ class UniversalBlePeripheralPlugin(
         }
         adapterNameOverridden = false
         originalAdapterName = null
+        adapterNameStore?.clear()
     }
 }
