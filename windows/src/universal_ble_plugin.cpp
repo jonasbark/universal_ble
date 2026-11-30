@@ -8,12 +8,15 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <iomanip>
 #include <memory>
 #include <optional>
 #include <regex>
 #include <sstream>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include "advertisement_uuid.h"
 #include "enum_parser.h"
@@ -3514,13 +3517,59 @@ ErrorOr<PeripheralReadinessState> UniversalBlePlugin::GetReadinessState() {
   return PeripheralReadinessState::kReady;
 }
 
+namespace {
+
+// GattServiceProvider::StopAdvertising returns before AdvertisementStatus
+// leaves Started. Advertising again right after (another peripheral role
+// re-advertising once one stopped) then saw "Started", skipped the provider,
+// and it never went back on air, while GetAdvertisingState kept reporting
+// advertising. Waits, bounded, for the stop to land.
+void WaitUntilAdvertisingStopped(const GattServiceProvider &provider,
+                                 const std::string &service_id) {
+  const auto started = [&provider] {
+    return provider.AdvertisementStatus() ==
+           GattServiceProviderAdvertisementStatus::Started;
+  };
+  if (!started()) return;
+  const auto start = std::chrono::steady_clock::now();
+  constexpr auto kLimit = std::chrono::milliseconds(1500);
+  while (started()) {
+    if (std::chrono::steady_clock::now() - start > kLimit) {
+      UniversalBleLogger::LogWarning(
+          "Advertising of " + service_id +
+          " still reported started 1500 ms after StopAdvertising");
+      return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - start)
+                          .count();
+  UniversalBleLogger::LogWarning("Advertising of " + service_id + " stopped " +
+                                 std::to_string(waited) +
+                                 " ms after StopAdvertising");
+}
+
+}  // namespace
+
 std::optional<FlutterError> UniversalBlePlugin::StopAdvertising() {
-  std::lock_guard<std::mutex> lock(peripheral_mutex_);
-  DisposeAdvertisementPublisher();
-  peripheral_advertising_targets_lc_.clear();
-  for (auto const &[key, provider] : peripheral_service_provider_map_) {
+  std::vector<std::pair<std::string, GattServiceProvider>> stopping;
+  {
+    std::lock_guard<std::mutex> lock(peripheral_mutex_);
+    DisposeAdvertisementPublisher();
+    peripheral_advertising_targets_lc_.clear();
+    for (auto const &[key, provider] : peripheral_service_provider_map_) {
+      try {
+        provider->obj.StopAdvertising();
+        stopping.emplace_back(key, provider->obj);
+      } catch (...) {
+      }
+    }
+  }
+  // Outside the lock: the status-changed handler takes it.
+  for (auto const &[key, provider] : stopping) {
     try {
-      provider->obj.StopAdvertising();
+      WaitUntilAdvertisingStopped(provider, key);
     } catch (...) {
     }
   }
