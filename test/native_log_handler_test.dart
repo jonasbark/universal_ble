@@ -1,3 +1,8 @@
+// Feeds the native log channel through Pigeon's codec, which writes Int64
+// values dart2js can't encode: native platforms only.
+@TestOn('vm')
+library;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:universal_ble/src/universal_ble.g.dart';
 import 'package:universal_ble/universal_ble.dart';
