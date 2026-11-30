@@ -8,15 +8,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
-#include <chrono>
 #include <iomanip>
 #include <memory>
 #include <optional>
 #include <regex>
 #include <sstream>
-#include <thread>
 #include <utility>
-#include <vector>
 
 #include "advertisement_uuid.h"
 #include "enum_parser.h"
@@ -3517,59 +3514,14 @@ ErrorOr<PeripheralReadinessState> UniversalBlePlugin::GetReadinessState() {
   return PeripheralReadinessState::kReady;
 }
 
-namespace {
-
-// GattServiceProvider::StopAdvertising returns before AdvertisementStatus
-// leaves Started. Advertising again right after (another peripheral role
-// re-advertising once one stopped) then saw "Started", skipped the provider,
-// and it never went back on air, while GetAdvertisingState kept reporting
-// advertising. Waits, bounded, for the stop to land.
-void WaitUntilAdvertisingStopped(const GattServiceProvider &provider,
-                                 const std::string &service_id) {
-  const auto started = [&provider] {
-    return provider.AdvertisementStatus() ==
-           GattServiceProviderAdvertisementStatus::Started;
-  };
-  if (!started()) return;
-  const auto start = std::chrono::steady_clock::now();
-  constexpr auto kLimit = std::chrono::milliseconds(1500);
-  while (started()) {
-    if (std::chrono::steady_clock::now() - start > kLimit) {
-      UniversalBleLogger::LogWarning(
-          "Advertising of " + service_id +
-          " still reported started 1500 ms after StopAdvertising");
-      return;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
-  const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          std::chrono::steady_clock::now() - start)
-                          .count();
-  UniversalBleLogger::LogWarning("Advertising of " + service_id + " stopped " +
-                                 std::to_string(waited) +
-                                 " ms after StopAdvertising");
-}
-
-}  // namespace
-
 std::optional<FlutterError> UniversalBlePlugin::StopAdvertising() {
-  std::vector<std::pair<std::string, GattServiceProvider>> stopping;
-  {
-    std::lock_guard<std::mutex> lock(peripheral_mutex_);
-    DisposeAdvertisementPublisher();
-    peripheral_advertising_targets_lc_.clear();
-    for (auto const &[key, provider] : peripheral_service_provider_map_) {
-      try {
-        provider->obj.StopAdvertising();
-        stopping.emplace_back(key, provider->obj);
-      } catch (...) {
-      }
-    }
-  }
-  // Outside the lock: the status-changed handler takes it.
-  for (auto const &[key, provider] : stopping) {
+  std::lock_guard<std::mutex> lock(peripheral_mutex_);
+  DisposeAdvertisementPublisher();
+  peripheral_advertising_targets_lc_.clear();
+  for (auto const &[key, provider] : peripheral_service_provider_map_) {
     try {
-      WaitUntilAdvertisingStopped(provider, key);
+      provider->obj.StopAdvertising();
+      peripheral_stopped_lc_.insert(key);
     } catch (...) {
     }
   }
@@ -3602,6 +3554,7 @@ std::optional<FlutterError> UniversalBlePlugin::RemoveService(
       std::remove(peripheral_advertising_targets_lc_.begin(),
                   peripheral_advertising_targets_lc_.end(), service_id_lc),
       peripheral_advertising_targets_lc_.end());
+  peripheral_stopped_lc_.erase(service_id_lc);
 
   const auto it = peripheral_service_provider_map_.find(service_id_lc);
   if (it == peripheral_service_provider_map_.end()) {
@@ -3621,6 +3574,7 @@ std::optional<FlutterError> UniversalBlePlugin::ClearServices() {
   }
   peripheral_service_provider_map_.clear();
   peripheral_advertising_targets_lc_.clear();
+  peripheral_stopped_lc_.clear();
   return std::nullopt;
 }
 
@@ -3729,10 +3683,12 @@ std::optional<FlutterError> UniversalBlePlugin::StartAdvertising(
       // Connectionless advertising does not need a registered GATT service.
       // Windows reserves local names and service UUID AD types for the system.
       DisposeAdvertisementPublisher();
-      for (const auto &[_, provider] : peripheral_service_provider_map_) {
+      for (const auto &[key, provider] : peripheral_service_provider_map_) {
         try {
-          if (provider != nullptr)
+          if (provider != nullptr) {
             provider->obj.StopAdvertising();
+            peripheral_stopped_lc_.insert(key);
+          }
         } catch (...) {
         }
       }
@@ -3809,9 +3765,21 @@ std::optional<FlutterError> UniversalBlePlugin::StartAdvertising(
       if (provider == nullptr) {
         return FlutterError("failed", "Service provider is null: " + key);
       }
-      if (provider->obj.AdvertisementStatus() !=
-          GattServiceProviderAdvertisementStatus::Started) {
+      const bool stopped_by_us = peripheral_stopped_lc_.count(key) > 0;
+      if (!stopped_by_us &&
+          provider->obj.AdvertisementStatus() ==
+              GattServiceProviderAdvertisementStatus::Started) {
+        continue;
+      }
+      try {
         provider->obj.StartAdvertising(params);
+        peripheral_stopped_lc_.erase(key);
+      } catch (const hresult_error &err) {
+        // Still reported Started after our stop: Windows may refuse a start
+        // it thinks is redundant. Say so instead of failing the others.
+        UniversalBleLogger::LogWarning(
+            "Advertising of " + key + " could not start again (hr=" +
+            std::to_string(err.code()) + "): " + to_string(err.message()));
       }
     }
     peripheral_advertising_targets_lc_ = std::move(selected_services_lc);
@@ -4631,9 +4599,11 @@ bool UniversalBlePlugin::ArePeripheralAdvertisingTargetsStarted() const {
     return false;
   }
   if (peripheral_advertising_targets_lc_.empty()) {
-    for (auto const &[_, service_provider] : peripheral_service_provider_map_) {
-      if (service_provider->obj.AdvertisementStatus() !=
-          GattServiceProviderAdvertisementStatus::Started) {
+    for (auto const &[key, service_provider] :
+         peripheral_service_provider_map_) {
+      if (peripheral_stopped_lc_.count(key) > 0 ||
+          service_provider->obj.AdvertisementStatus() !=
+              GattServiceProviderAdvertisementStatus::Started) {
         return false;
       }
     }
@@ -4644,8 +4614,9 @@ bool UniversalBlePlugin::ArePeripheralAdvertisingTargetsStarted() const {
     if (it == peripheral_service_provider_map_.end()) {
       return false;
     }
-    if (it->second->obj.AdvertisementStatus() !=
-        GattServiceProviderAdvertisementStatus::Started) {
+    if (peripheral_stopped_lc_.count(target_id) > 0 ||
+        it->second->obj.AdvertisementStatus() !=
+            GattServiceProviderAdvertisementStatus::Started) {
       return false;
     }
   }

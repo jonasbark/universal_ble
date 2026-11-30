@@ -576,6 +576,11 @@ private:
   /// Lowercased service UUIDs from the last successful `StartAdvertising` call.
   /// Empty means all registered services were selected.
   std::vector<std::string> peripheral_advertising_targets_lc_{};
+  /// Lowercased service UUIDs whose advertising this plugin stopped.
+  /// GattServiceProvider keeps reporting AdvertisementStatus Started after
+  /// StopAdvertising (seconds at least) although it is off air, so the
+  /// reported status can't tell whether to start it again.
+  std::unordered_set<std::string> peripheral_stopped_lc_{};
   BluetoothLEAdvertisementPublisher advertisement_publisher_{nullptr};
   event_token advertisement_publisher_status_token_{};
   event_revoker<IRadio> peripheral_radio_state_changed_revoker_;
