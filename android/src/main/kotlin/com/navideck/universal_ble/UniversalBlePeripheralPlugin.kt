@@ -48,6 +48,10 @@ private const val NOTIFICATION_RETRY_MAX_DELAY_MS = 500L
  */
 private const val NOTIFICATION_RETRY_MAX_ATTEMPT = 7
 
+/** How long a start waits for an adapter rename to land: 40 × 50 ms. */
+private const val ADAPTER_NAME_WAIT_ATTEMPTS = 40
+private const val ADAPTER_NAME_POLL_MS = 50L
+
 /** Bytes of [value] starting at [offset], as ATT expects for a read at that offset. */
 private fun offsetSuffix(value: ByteArray, offset: Int): ByteArray = when {
     offset <= 0 -> value
@@ -72,6 +76,9 @@ class UniversalBlePeripheralPlugin(
     private var advertisingState: PeripheralAdvertisingState = PeripheralAdvertisingState.IDLE
     private var originalAdapterName: String? = null
     private var adapterNameOverridden = false
+
+    /** Bumped by every start/stop, so a start still waiting for a rename knows it was superseded. */
+    private var advertiseGeneration = 0
 
     /** Keeps [originalAdapterName] across process deaths; see [AdapterNameStore]. */
     private var adapterNameStore: AdapterNameStore? = SharedPreferencesAdapterNameStore(applicationContext)
@@ -627,50 +634,81 @@ class UniversalBlePeripheralPlugin(
         advertisingState = PeripheralAdvertisingState.STARTING
         callback.onAdvertisingStateChange(PeripheralAdvertisingState.STARTING, null) {}
 
+        val generation = ++advertiseGeneration
         handler.post {
             if (localName != null) overrideAdapterName(localName)
-            val advertiseSettings = AdvertiseSettings.Builder()
-                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
-                .setConnectable(true)
-                .setTimeout(timeout?.toInt() ?: 0)
-                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-                .build()
+            // The rename is asynchronous: an advertisement started before it
+            // lands carries the old name until it is restarted.
+            afterAdapterNamed(
+                localName,
+                ADAPTER_NAME_WAIT_ATTEMPTS,
+                { handler.postDelayed(it, ADAPTER_NAME_POLL_MS) },
+            ) {
+                // A later startAdvertising/stopAdvertising took over meanwhile.
+                if (generation != advertiseGeneration) return@afterAdapterNamed
+                val advertiseSettings = AdvertiseSettings.Builder()
+                    .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                    .setConnectable(true)
+                    .setTimeout(timeout?.toInt() ?: 0)
+                    .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                    .build()
 
-            val addServicesInScanResponse =
-                platformConfig?.android?.addServicesInScanResponse == true
-            val addManufacturerDataInScanResponse =
-                platformConfig?.android?.addManufacturerDataInScanResponse == true
+                val addServicesInScanResponse =
+                    platformConfig?.android?.addServicesInScanResponse == true
+                val addManufacturerDataInScanResponse =
+                    platformConfig?.android?.addManufacturerDataInScanResponse == true
 
-            val advertiseDataBuilder = AdvertiseData.Builder()
-                .setIncludeTxPowerLevel(false)
-                .setIncludeDeviceName(localName != null)
-            val scanResponseBuilder = AdvertiseData.Builder()
-                .setIncludeTxPowerLevel(false)
-                .setIncludeDeviceName(false)
+                val advertiseDataBuilder = AdvertiseData.Builder()
+                    .setIncludeTxPowerLevel(false)
+                    .setIncludeDeviceName(localName != null)
+                val scanResponseBuilder = AdvertiseData.Builder()
+                    .setIncludeTxPowerLevel(false)
+                    .setIncludeDeviceName(false)
 
-            val msdBuilder =
-                if (addManufacturerDataInScanResponse) scanResponseBuilder else advertiseDataBuilder
-            manufacturerData?.let {
-                msdBuilder.addManufacturerData(
-                    it.companyIdentifier.toInt(),
-                    it.data,
+                val msdBuilder =
+                    if (addManufacturerDataInScanResponse) scanResponseBuilder else advertiseDataBuilder
+                manufacturerData?.let {
+                    msdBuilder.addManufacturerData(
+                        it.companyIdentifier.toInt(),
+                        it.data,
+                    )
+                }
+
+                val servicesBuilder =
+                    if (addServicesInScanResponse) scanResponseBuilder else advertiseDataBuilder
+                services.forEach { servicesBuilder.addServiceUuid(ParcelUuid.fromString(it)) }
+
+                bluetoothLeAdvertiser?.startAdvertising(
+                    advertiseSettings,
+                    advertiseDataBuilder.build(),
+                    scanResponseBuilder.build(),
+                    advertiseCallback,
                 )
             }
-
-            val servicesBuilder =
-                if (addServicesInScanResponse) scanResponseBuilder else advertiseDataBuilder
-            services.forEach { servicesBuilder.addServiceUuid(ParcelUuid.fromString(it)) }
-
-            bluetoothLeAdvertiser?.startAdvertising(
-                advertiseSettings,
-                advertiseDataBuilder.build(),
-                scanResponseBuilder.build(),
-                advertiseCallback,
-            )
         }
     }
 
+    /**
+     * Runs [then] once the adapter carries [localName], polling through
+     * [schedule] up to [attemptsLeft] times; [then] runs anyway when the name
+     * never lands, so advertising is late at worst, never lost.
+     */
+    internal fun afterAdapterNamed(
+        localName: String?,
+        attemptsLeft: Int,
+        schedule: (Runnable) -> Unit,
+        then: () -> Unit,
+    ) {
+        val current = kotlin.runCatching { bluetoothManager.adapter?.name }.getOrNull()
+        if (localName == null || current == localName || attemptsLeft <= 0) {
+            then()
+            return
+        }
+        schedule(Runnable { afterAdapterNamed(localName, attemptsLeft - 1, schedule, then) })
+    }
+
     override fun stopAdvertising() {
+        advertiseGeneration++
         if (advertisingState == PeripheralAdvertisingState.IDLE && bluetoothLeAdvertiser == null) {
             return
         }

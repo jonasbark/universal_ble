@@ -104,6 +104,47 @@ internal class AdapterNameRestoreTest {
         Mockito.verify(adapter, Mockito.never()).setName(Mockito.anyString())
     }
 
+    // Android's setName is asynchronous: an advertisement built right after it
+    // still carries the old name, and keeps it until it is restarted.
+    @Test fun advertisingWaitsUntilTheRenameLanded() {
+        Mockito.`when`(adapter.name).thenReturn("BikeControl", "BikeControl", "Wahoo KICKR 1EB7 - Bik")
+        val plugin = plugin(MemoryStore())
+        val scheduled = mutableListOf<Runnable>()
+        var started = 0
+
+        plugin.afterAdapterNamed("Wahoo KICKR 1EB7 - Bik", 40, { scheduled += it }) { started++ }
+        assertEquals(0, started)
+        scheduled.removeAt(0).run()
+        assertEquals(0, started)
+        scheduled.removeAt(0).run()
+
+        assertEquals(1, started)
+        assertTrue(scheduled.isEmpty())
+    }
+
+    @Test fun advertisingStartsRightAwayWithoutARename() {
+        Mockito.`when`(adapter.name).thenReturn("BikeControl")
+        var started = 0
+
+        plugin(MemoryStore()).afterAdapterNamed("BikeControl", 40, { fail("must not wait") }) { started++ }
+        plugin(MemoryStore()).afterAdapterNamed(null, 40, { fail("must not wait") }) { started++ }
+
+        assertEquals(2, started)
+    }
+
+    @Test fun advertisingStopsWaitingForARenameThatNeverLands() {
+        Mockito.`when`(adapter.name).thenReturn("BikeControl")
+        val scheduled = mutableListOf<Runnable>()
+        var started = 0
+
+        plugin(MemoryStore()).afterAdapterNamed("Wahoo", 2, { scheduled += it }) { started++ }
+        scheduled.removeAt(0).run()
+        scheduled.removeAt(0).run()
+
+        assertEquals(1, started)
+        assertTrue(scheduled.isEmpty())
+    }
+
     private fun UniversalBlePeripheralPlugin.setField(name: String, value: Any?) {
         val field = UniversalBlePeripheralPlugin::class.java.getDeclaredField(name)
         field.isAccessible = true
