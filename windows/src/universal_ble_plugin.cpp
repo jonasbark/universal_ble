@@ -3530,8 +3530,7 @@ std::optional<FlutterError> UniversalBlePlugin::AddService(
         std::get<flutter::CustomEncodableValue>(encoded));
     if (characteristic.instance_id() != nullptr) {
       return FlutterError("not-supported",
-                          "Windows does not support characteristic instance IDs",
-                          nullptr);
+                          "Windows does not support characteristic instance IDs");
     }
   }
   PeripheralAddServiceAsync(service);
@@ -3549,7 +3548,7 @@ std::optional<FlutterError> UniversalBlePlugin::RemoveService(
 
   const auto it = peripheral_service_provider_map_.find(service_id_lc);
   if (it == peripheral_service_provider_map_.end()) {
-    return FlutterError("not-found", "Service not found", nullptr);
+    return FlutterError("not-found", "Service not found");
   }
 
   DisposePeripheralServiceProvider(it->second);
@@ -3581,8 +3580,7 @@ ErrorOr<flutter::EncodableList> UniversalBlePlugin::GetSubscribedClients(
     const std::string &characteristic_id, const std::string *characteristic_instance_id) {
   if (characteristic_instance_id != nullptr) {
     return FlutterError("not-supported",
-                        "Windows does not support characteristic instance IDs",
-                        nullptr);
+                        "Windows does not support characteristic instance IDs");
   }
   std::lock_guard<std::mutex> lock(peripheral_mutex_);
   flutter::EncodableList out;
@@ -3793,8 +3791,7 @@ void UniversalBlePlugin::UpdateCharacteristic(
     std::function<void(std::optional<FlutterError> reply)> result) {
   if (characteristic_instance_id != nullptr) {
     result(FlutterError("not-supported",
-                        "Windows does not support characteristic instance IDs",
-                        nullptr));
+                        "Windows does not support characteristic instance IDs"));
     return;
   }
   GattLocalCharacteristic local_char = nullptr;
@@ -3804,8 +3801,7 @@ void UniversalBlePlugin::UpdateCharacteristic(
     if (device_id != nullptr) {
       result(FlutterError("not-supported",
                           "Windows does not support targeting a specific "
-                          "device for notifications",
-                          nullptr));
+                          "device for notifications"));
       return;
     }
     bool ambiguous_match = false;
@@ -3814,12 +3810,11 @@ void UniversalBlePlugin::UpdateCharacteristic(
     if (ambiguous_match) {
       result(FlutterError("ambiguous-characteristic",
                           "Characteristic UUID exists in multiple services; "
-                          "cannot update uniquely",
-                          nullptr));
+                          "cannot update uniquely"));
       return;
     }
     if (characteristic_object == nullptr) {
-      result(FlutterError("not-found", "Characteristic not found", nullptr));
+      result(FlutterError("not-found", "Characteristic not found"));
       return;
     }
     IBuffer bytes = from_bytevc(value);
@@ -3855,8 +3850,7 @@ void UniversalBlePlugin::UpdateCharacteristic(
                 FlutterError(
                     "failed",
                     "Failed to notify subscribed clients for characteristic "
-                    "update",
-                    nullptr));
+                    "update"));
           }
         });
   } catch (...) {
@@ -3866,8 +3860,7 @@ void UniversalBlePlugin::UpdateCharacteristic(
                FlutterError(
                    "failed",
                    "Failed to notify subscribed clients for characteristic "
-                   "update",
-                   nullptr));
+                   "update"));
   }
 }
 
